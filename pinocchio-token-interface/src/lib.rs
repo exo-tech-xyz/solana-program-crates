@@ -89,15 +89,26 @@ pub fn get_all_extensions(acc_data_bytes: &[u8]) -> Result<Vec<ExtensionType>, P
     let ext_bytes = &acc_data_bytes[ext_start..];
     let mut extension_types = Vec::new();
     let mut start = 0;
-    while start + EXTENSION_TYPE_LEN + EXTENSION_LENGTH_LEN <= ext_bytes.len() {
+    while start + EXTENSION_TYPE_LEN <= ext_bytes.len() {
         let ext_type = ExtensionType::try_from(&ext_bytes[start..start + EXTENSION_TYPE_LEN])?;
+        // Token accounts may be allocated with spare space past the last extension; like
+        // spl-token-2022, treat the first zeroed (Uninitialized) entry as the end of the TLV data.
+        if ext_type == ExtensionType::Uninitialized {
+            break;
+        }
+        let len_start = start + EXTENSION_TYPE_LEN;
+        let value_start = len_start + EXTENSION_LENGTH_LEN;
         let len_bytes: [u8; EXTENSION_LENGTH_LEN] = ext_bytes
-            [start + EXTENSION_TYPE_LEN..start + EXTENSION_TYPE_LEN + EXTENSION_LENGTH_LEN]
+            .get(len_start..value_start)
+            .ok_or(ProgramError::InvalidAccountData)?
             .try_into()
             .map_err(|_| ProgramError::InvalidAccountData)?;
-        let ext_len = u16::from_le_bytes(len_bytes) as usize;
+        let value_end = value_start + u16::from_le_bytes(len_bytes) as usize;
+        if value_end > ext_bytes.len() {
+            return Err(ProgramError::InvalidAccountData);
+        }
         extension_types.push(ext_type);
-        start += EXTENSION_TYPE_LEN + EXTENSION_LENGTH_LEN + ext_len;
+        start = value_end;
     }
 
     Ok(extension_types)
@@ -348,6 +359,88 @@ mod tests {
         let base = T22TokenAccount::BASE_LEN;
         let mut data = vec![0u8; base + 2];
         data[base] = 0; // Uninitialized AccountType
+        assert_eq!(
+            get_all_extensions(&data).err().unwrap(),
+            ProgramError::InvalidAccountData,
+        );
+    }
+
+    /// Token-2022 token account sized for `reserved` extensions, with only `ImmutableOwner`
+    /// (if requested) initialized; Token-2022 accepts accounts larger than required.
+    fn t22_token_account_with_spare_space(
+        reserved: &[ExtensionType],
+        immutable_owner: bool,
+    ) -> Vec<u8> {
+        use spl_token_2022_interface::extension::{
+            immutable_owner::ImmutableOwner, BaseStateWithExtensionsMut, StateWithExtensionsMut,
+        };
+        use spl_token_2022_interface::state::{Account, AccountState};
+
+        let len = ExtensionType::try_calculate_account_len::<Account>(reserved).unwrap();
+        let mut data = vec![0u8; len];
+        let mut state = StateWithExtensionsMut::<Account>::unpack_uninitialized(&mut data).unwrap();
+        if immutable_owner {
+            state.init_extension::<ImmutableOwner>(true).unwrap();
+        }
+        state.base.state = AccountState::Initialized;
+        state.pack_base();
+        state.init_account_type().unwrap();
+        data
+    }
+
+    fn spl_extension_types(data: &[u8]) -> Vec<ExtensionType> {
+        use spl_token_2022_interface::extension::{BaseStateWithExtensions, StateWithExtensions};
+        StateWithExtensions::<spl_token_2022_interface::state::Account>::unpack(data)
+            .unwrap()
+            .get_extension_types()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_get_all_extensions_token_account_with_spare_space() {
+        let data = t22_token_account_with_spare_space(
+            &[ExtensionType::ImmutableOwner, ExtensionType::MemoTransfer],
+            true,
+        );
+        assert_eq!(
+            spl_extension_types(&data),
+            vec![ExtensionType::ImmutableOwner]
+        );
+        assert_eq!(
+            get_all_extensions(&data).unwrap(),
+            vec![ExtensionType::ImmutableOwner]
+        );
+    }
+
+    #[test]
+    fn test_get_all_extensions_token_account_only_spare_space() {
+        let data = t22_token_account_with_spare_space(
+            &[ExtensionType::MemoTransfer, ExtensionType::CpiGuard],
+            false,
+        );
+        assert_eq!(spl_extension_types(&data), vec![]);
+        assert_eq!(get_all_extensions(&data).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn test_get_all_extensions_value_past_end() {
+        let base = T22TokenAccount::BASE_LEN;
+        let mut data = vec![0u8; base + 1 + 4 + 31];
+        data[base] = T22_ACCOUNT_TYPE_MINT;
+        // MintCloseAuthority declares a 32-byte value, but only 31 bytes follow.
+        data[base + 1..base + 5].copy_from_slice(&[3, 0, 32, 0]);
+        assert_eq!(
+            get_all_extensions(&data).err().unwrap(),
+            ProgramError::InvalidAccountData,
+        );
+    }
+
+    #[test]
+    fn test_get_all_extensions_truncated_length() {
+        let base = T22TokenAccount::BASE_LEN;
+        let mut data = vec![0u8; base + 1 + 3];
+        data[base] = T22_ACCOUNT_TYPE_TOKEN_ACCOUNT;
+        data[base + 1..base + 4].copy_from_slice(&[7, 0, 0]);
         assert_eq!(
             get_all_extensions(&data).err().unwrap(),
             ProgramError::InvalidAccountData,
