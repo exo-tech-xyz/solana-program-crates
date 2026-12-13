@@ -1,21 +1,34 @@
+// Used by the macros, so that a program that uses them does not need to depend on
+// `pinocchio-log` itself.
+#[doc(hidden)]
+pub mod __private {
+    pub use pinocchio_log::logger::log_message;
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! check_account_attr {
     ($field:ident, $program_id:expr, mut) => {
         if !$field.is_writable() {
-            pinocchio_log::log!("{}: invalid mut", stringify!($field));
+            $crate::__private::log_message(
+                ::core::concat!(::core::stringify!($field), ": invalid mut").as_bytes(),
+            );
             return Err(pinocchio::error::ProgramError::Immutable);
         }
     };
     ($field:ident, $program_id:expr, signer) => {
         if !$field.is_signer() {
-            pinocchio_log::log!("{}: invalid signer", stringify!($field));
+            $crate::__private::log_message(
+                ::core::concat!(::core::stringify!($field), ": invalid signer").as_bytes(),
+            );
             return Err(pinocchio::error::ProgramError::MissingRequiredSignature);
         }
     };
     ($field:ident, $program_id:expr, empty) => {
         if !$field.is_data_empty() {
-            pinocchio_log::log!("{}: not empty", stringify!($field));
+            $crate::__private::log_message(
+                ::core::concat!(::core::stringify!($field), ": not empty").as_bytes(),
+            );
             return Err(pinocchio::error::ProgramError::AccountAlreadyInitialized);
         }
     };
@@ -23,7 +36,9 @@ macro_rules! check_account_attr {
         if $field.address() != &pinocchio::Address::new_from_array($program_id)
             && !$field.is_signer()
         {
-            pinocchio_log::log!("{}: invalid signer", stringify!($field));
+            $crate::__private::log_message(
+                ::core::concat!(::core::stringify!($field), ": invalid signer").as_bytes(),
+            );
             return Err(pinocchio::error::ProgramError::MissingRequiredSignature);
         }
     };
@@ -83,14 +98,14 @@ macro_rules! define_account_struct {
     ) => {
         $vis struct $name<$lt> {
             $(
-                pub $field: & $lt AccountView,
+                pub $field: & $lt pinocchio::AccountView,
             )*
-            $( pub $rem_ident: & $lt [AccountView], )?
+            $( pub $rem_ident: & $lt [pinocchio::AccountView], )?
         }
 
         impl<$lt> $name<$lt> {
             pub fn from_accounts(
-                accounts: & $lt [AccountView],
+                accounts: & $lt [pinocchio::AccountView],
             ) -> Result<Self, pinocchio::error::ProgramError> {
                 use pinocchio::error::ProgramError;
 
@@ -106,13 +121,13 @@ macro_rules! define_account_struct {
 
                     $(
                         if !( $( $field.address() == &$check_pubkey )||+ ) {
-                            pinocchio_log::log!("{}: invalid key", stringify!($field));
+                            $crate::__private::log_message(::core::concat!(::core::stringify!($field), ": invalid key").as_bytes());
                             return Err(ProgramError::IncorrectProgramId);
                         }
                     )?
                     $(
                     if !( $( $field.owned_by(&$check_owner) )||+ ) {
-                            pinocchio_log::log!("{}: invalid owner", stringify!($field));
+                            $crate::__private::log_message(::core::concat!(::core::stringify!($field), ": invalid owner").as_bytes());
                             return Err(ProgramError::InvalidAccountOwner);
                         }
                     )?
